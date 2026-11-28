@@ -128,7 +128,7 @@ const DatabaseSettings: React.FC<DatabaseSettingsProps> = ({
             // Force re-fetch of user to update dynamic prisma clients in context if needed
             await dispatch(fetchUser());
             toast.success(
-                "BYODB configuration saved successfully. Your data is being synchronized.",
+                "BYODB configuration saved successfully. Your data has been synchronized.",
             );
         } catch (error: any) {
             toast.error(

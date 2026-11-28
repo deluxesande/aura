@@ -1,4 +1,5 @@
 import { masterPrisma, getTenantPrisma } from "./prisma";
+import { PrismaClient as TenantPrismaClient } from "../../prisma/generated/tenant";
 
 /**
  * Synchronizes user data from the Control Plane (Master DB) to the Tenant Plane (Isolated DB).
@@ -120,7 +121,10 @@ export async function syncUserToTenant(clerkId: string) {
  * Synchronizes ALL users belonging to a business to its Tenant DB.
  * Crucial for BYODB onboarding to ensure foreign key constraints (createdById) don't fail.
  */
-export async function syncAllBusinessUsersToTenant(businessId: string) {
+export async function syncAllBusinessUsersToTenant(businessId: string, targetUrl?: string) {
+    const directClient = targetUrl
+        ? new TenantPrismaClient({ datasources: { db: { url: targetUrl } } })
+        : null;
     try {
         // 1. Fetch all users for this business from Master DB
         const users = await masterPrisma.user.findMany({
@@ -130,7 +134,7 @@ export async function syncAllBusinessUsersToTenant(businessId: string) {
         if (users.length === 0) return;
 
         // 2. Obtain Tenant Prisma client
-        const tenantPrisma = await getTenantPrisma(businessId);
+        const tenantPrisma = directClient ?? await getTenantPrisma(businessId);
 
         // 3. Sync users in a transaction to the Tenant DB
         // We use a transaction to ensure all users are synced or none (though failure of one shouldn't block others)
@@ -168,6 +172,9 @@ export async function syncAllBusinessUsersToTenant(businessId: string) {
 
         console.log(`Successfully synced all ${users.length} users to tenant DB for business ${businessId}`);
     } catch (error) {
-        console.error(`Failed to sync all users for business ${businessId}:`, error);
+        console.error(`Failed to sync all users for business ${businessId}`);
+        throw error;
+    } finally {
+        await directClient?.$disconnect();
     }
 }
