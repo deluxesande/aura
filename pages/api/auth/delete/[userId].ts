@@ -1,5 +1,5 @@
-import { clerkClient } from "@clerk/nextjs/server";
-import { NextApiRequest, NextApiResponse } from "next";
+import { clerkClient, getAuth } from "@clerk/nextjs/server";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { masterPrisma, getTenantPrisma } from "@/utils/lib/prisma";
 
 export const maxDuration = 10; // Explicitly set to 10s to match Vercel limit
@@ -18,15 +18,41 @@ export default async function handler(
         return res.status(400).json({ error: "Invalid userId" });
     }
 
+    const { userId: callerId } = getAuth(req);
+    if (!callerId) {
+        return res.status(401).json({ error: "Unauthorized" });
+    }
+
     try {
         const user = await masterPrisma.user.findUnique({
             where: { clerkId: userId },
         });
 
         if (!user) {
+            if (callerId !== userId) {
+                return res.status(404).json({ error: "User not found" });
+            }
             const client = await clerkClient();
             await client.users.deleteUser(userId).catch(() => {});
             return res.status(200).json({ message: "User not found in DB, cleaned up Clerk." });
+        }
+
+        if (callerId !== userId) {
+            const caller = await masterPrisma.user.findUnique({
+                where: { clerkId: callerId },
+                select: { businessId: true, role: true, status: true },
+            });
+
+            if (
+                !caller ||
+                caller.status !== "active" ||
+                caller.role.toLowerCase() !== "admin" ||
+                !caller.businessId ||
+                caller.businessId !== user.businessId ||
+                user.role.toLowerCase() === "admin"
+            ) {
+                return res.status(404).json({ error: "User not found" });
+            }
         }
 
         const isAdmin = user.role.toLowerCase() === "admin";
@@ -65,11 +91,14 @@ export default async function handler(
 
         if (!isAdmin) {
             const adminUser = await masterPrisma.user.findFirst({
-                where: { businessId: businessId, role: "admin" },
+                where: { businessId: businessId, role: { equals: "admin", mode: "insensitive" } },
             });
             if (adminUser) {
                 assigneeUuid = adminUser.id;
                 assigneeClerkId = adminUser.clerkId;
+            }
+            if (!assigneeUuid || !assigneeClerkId) {
+                return res.status(409).json({ error: "An admin is required before this account can be deleted" });
             }
         }
 
@@ -127,18 +156,18 @@ export default async function handler(
 
                 await tenantPrisma.$transaction(async (tx) => {
                     await Promise.all([
-                        tx.invoice.updateMany({ where: { createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
-                        tx.invoiceItem.updateMany({ where: { createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
-                        tx.product.updateMany({ where: { createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
-                        tx.category.updateMany({ where: { createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
-                        tx.customer.updateMany({ where: { createdById: staffId }, data: { createdById: assigneeUuid as string } }),
-                        tx.supplier.updateMany({ where: { createdById: staffId }, data: { createdById: assigneeUuid as string } }),
-                        tx.expense.updateMany({ where: { createdById: staffId }, data: { createdById: assigneeUuid as string } }),
-                        tx.purchaseOrder.updateMany({ where: { createdById: staffId }, data: { createdById: assigneeUuid as string } }),
-                        tx.stockReceipt.updateMany({ where: { createdById: staffId }, data: { createdById: assigneeUuid as string } }),
-                        tx.stockTransfer.updateMany({ where: { createdById: staffId }, data: { createdById: assigneeUuid as string } }),
-                        tx.delivery.updateMany({ where: { createdById: staffId }, data: { createdById: assigneeUuid as string } }),
-                        tx.mpesaPayment.updateMany({ where: { userId: staffId }, data: { userId: assigneeUuid as string } }),
+                        tx.invoice.updateMany({ where: { businessId: bId, createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
+                        tx.invoiceItem.updateMany({ where: { businessId: bId, createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
+                        tx.product.updateMany({ where: { businessId: bId, createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
+                        tx.category.updateMany({ where: { businessId: bId, createdBy: staffClerkId }, data: { createdBy: assigneeClerkId } }),
+                        tx.customer.updateMany({ where: { businessId: bId, createdById: staffId }, data: { createdById: assigneeUuid as string } }),
+                        tx.supplier.updateMany({ where: { businessId: bId, createdById: staffId }, data: { createdById: assigneeUuid as string } }),
+                        tx.expense.updateMany({ where: { businessId: bId, createdById: staffId }, data: { createdById: assigneeUuid as string } }),
+                        tx.purchaseOrder.updateMany({ where: { businessId: bId, createdById: staffId }, data: { createdById: assigneeUuid as string } }),
+                        tx.stockReceipt.updateMany({ where: { businessId: bId, createdById: staffId }, data: { createdById: assigneeUuid as string } }),
+                        tx.stockTransfer.updateMany({ where: { OriginStore: { businessId: bId }, createdById: staffId }, data: { createdById: assigneeUuid as string } }),
+                        tx.delivery.updateMany({ where: { businessId: bId, createdById: staffId }, data: { createdById: assigneeUuid as string } }),
+                        tx.mpesaPayment.updateMany({ where: { businessId: bId, userId: staffId }, data: { userId: assigneeUuid as string } }),
                     ]);
                     await tx.tenantUser.delete({ where: { clerkId: staffClerkId } });
                 }, { timeout: 8000 });
@@ -172,14 +201,14 @@ export default async function handler(
                     // 1. Re-assign sent invitations to Admin
                     if (assigneeUuid) {
                         await tx.userInvitation.updateMany({
-                            where: { invitedBy: user.id },
+                            where: { businessId: bId, invitedBy: user.id },
                             data: { invitedBy: assigneeUuid }
                         });
                     }
 
                     // 2. Delete invitations sent TO this user
                     if (user.email) {
-                        await tx.userInvitation.deleteMany({ where: { email: user.email } });
+                        await tx.userInvitation.deleteMany({ where: { businessId: bId, email: user.email } });
                     }
 
                     // 3. Finally delete the user
@@ -188,7 +217,6 @@ export default async function handler(
             }
         })();
 
-        // Execute both database purges in parallel
         await Promise.all([tenantTask, masterTask]);
 
         // 4. Cleanup Clerk User
