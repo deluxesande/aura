@@ -1,4 +1,4 @@
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { masterPrisma, getTenantPrisma } from "@/utils/lib/prisma";
 import { getAuth } from "@clerk/nextjs/server";
 
@@ -7,7 +7,7 @@ export const updateCategory = async (
     res: NextApiResponse
 ) => {
     const id = Array.isArray(req.query.id) ? req.query.id[0] : req.query.id;
-    const { name, description } = req.body;
+    const { name, description } = req.body || {};
 
     const { userId } = getAuth(req);
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
@@ -31,6 +31,7 @@ export const updateCategory = async (
         const updatedCategory = await tenantPrisma.category.update({
             where: {
                 id: id,
+                businessId: user.businessId,
             },
             data: {
                 name,

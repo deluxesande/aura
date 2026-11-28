@@ -1,9 +1,10 @@
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { getAuth } from "@clerk/nextjs/server";
 import { masterPrisma, getTenantPrisma } from "@/utils/lib/prisma";
 import * as XLSX from "xlsx";
 import formidable from "formidable";
 import fs from "fs";
+import { UserFacingError } from "@/utils/server/errors";
 
 export const config = {
     api: {
@@ -39,11 +40,14 @@ export default async function handler(
 
         const currentUser = await masterPrisma.user.findUnique({
             where: { clerkId: clerkUserId },
-            select: { id: true, businessId: true, storeId: true },
+            select: { id: true, businessId: true, storeId: true, role: true, status: true },
         });
 
         if (!currentUser || !currentUser.businessId) {
             return res.status(404).json({ error: "Business/User not found" });
+        }
+        if (currentUser.status !== "active" || currentUser.role.toLowerCase() !== "admin") {
+            return res.status(403).json({ error: "Only active admins can import data" });
         }
 
         const internalUserId = currentUser.id;
@@ -144,25 +148,34 @@ export default async function handler(
 
                     if (!categoryId) return;
 
-                    const product = await tx.product.upsert({
+                    const data = {
+                        name: cleanString(row["Name"] || row["Product Name"]),
+                        price: parseAmount(row["Price"]),
+                        description: cleanString(row["Description"]),
+                        categoryId,
+                    };
+                    const existing = await tx.product.findUnique({
                         where: { sku },
-                        update: {
-                            name: cleanString(row["Name"] || row["Product Name"]),
-                            price: parseAmount(row["Price"]),
-                            description: cleanString(row["Description"]),
-                            categoryId,
-                        },
-                        create: {
-                            name: cleanString(row["Name"] || row["Product Name"]),
-                            sku,
-                            price: parseAmount(row["Price"]),
-                            description: cleanString(row["Description"]),
-                            categoryId,
-                            businessId,
-                            createdBy: clerkUserId,
-                            inStock: true,
-                        },
+                        select: { id: true, businessId: true },
                     });
+                    // shortcut: globally unique SKUs still reject reuse across businesses; add a business-scoped index before allowing shared SKUs.
+                    if (existing && existing.businessId !== businessId) {
+                        throw new UserFacingError("Product SKU is unavailable", 409);
+                    }
+                    const product = existing
+                        ? await tx.product.update({
+                            where: { id: existing.id, businessId },
+                            data,
+                        })
+                        : await tx.product.create({
+                            data: {
+                                ...data,
+                                sku,
+                                businessId,
+                                createdBy: clerkUserId,
+                                inStock: true,
+                            },
+                        });
 
                     if (userStoreId) {
                         const qty = parseInt(row["Quantity"] || row["Qty"]) || 0;
@@ -203,10 +216,10 @@ export default async function handler(
 
         return res.status(200).json({ message: "Data imported successfully" });
     } catch (error) {
-        console.error("Import error:", error);
-        return res.status(500).json({
-            error: "Failed to import data",
-            details: error instanceof Error ? error.message : "Unknown error",
-        });
+        console.error("Import error:", error instanceof Error ? error.name : "Unknown error");
+        if (error instanceof UserFacingError) {
+            return res.status(error.status).json({ error: error.message });
+        }
+        return res.status(500).json({ error: "Failed to import data" });
     }
 }

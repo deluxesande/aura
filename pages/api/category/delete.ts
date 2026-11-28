@@ -6,12 +6,12 @@ export const deleteCategory = async (
     req: NextApiRequest,
     res: NextApiResponse
 ) => {
-    const { id } = req.body;
+    const id = req.query.id;
     const { userId } = getAuth(req);
 
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
-    if (!id) return res.status(400).json({ error: "Missing Category ID" });
+    if (typeof id !== "string" || !id) return res.status(400).json({ error: "Missing Category ID" });
 
     try {
         const user = await masterPrisma.user.findUnique({
@@ -27,6 +27,7 @@ export const deleteCategory = async (
         const result = await tenantPrisma.category.deleteMany({
             where: {
                 id: id,
+                businessId: user.businessId,
             },
         });
 

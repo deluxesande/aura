@@ -2,6 +2,14 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { getAuth } from "@clerk/nextjs/server";
 import { masterPrisma, getTenantPrisma } from "@/utils/lib/prisma";
 import { logAction } from "@/utils/server/audit";
+import { z } from "zod";
+
+const updateSupplierSchema = z.object({
+    name: z.string().trim().min(1).max(200).optional(),
+    email: z.union([z.email(), z.literal("")]).optional(),
+    phoneNumber: z.string().max(30).optional(),
+    address: z.string().max(500).optional(),
+}).strict().refine((value) => Object.keys(value).length > 0);
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
     const { userId: clerkId } = getAuth(req);
@@ -47,9 +55,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             }
         case "PATCH":
             try {
+                const parsed = updateSupplierSchema.safeParse(req.body);
+                if (!parsed.success) {
+                    return res.status(400).json({ error: "Invalid supplier details" });
+                }
                 const updated = await tenantPrisma.supplier.update({
                     where: { id, businessId: businessId },
-                    data: req.body,
+                    data: parsed.data,
                 });
 
                 // Log Audit Action
