@@ -18,10 +18,10 @@ async function getUserById(req: NextApiRequest, res: NextApiResponse) {
 
         const requestor = await masterPrisma.user.findUnique({
             where: { clerkId: requestorClerkId },
-            select: { businessId: true },
+            select: { businessId: true, status: true },
         });
 
-        if (!requestor || !requestor.businessId) {
+        if (!requestor || !requestor.businessId || requestor.status !== "active") {
             return res
                 .status(403)
                 .json({ error: "You are not linked to a business" });
@@ -128,10 +128,10 @@ async function updateUser(req: NextApiRequest, res: NextApiResponse) {
 
         const requestor = await masterPrisma.user.findUnique({
             where: { clerkId: requestorClerkId },
-            select: { id: true, businessId: true, role: true },
+            select: { id: true, businessId: true, role: true, status: true },
         });
 
-        if (!requestor || !requestor.businessId) {
+        if (!requestor || !requestor.businessId || requestor.status !== "active") {
             return res
                 .status(403)
                 .json({ error: "You are not linked to a business" });
@@ -158,7 +158,10 @@ async function updateUser(req: NextApiRequest, res: NextApiResponse) {
                 .json({ error: "You cannot modify your own account." });
         }
 
-        const { storeId, role } = req.body;
+        const { storeId, role } = req.body ?? {};
+        if (role !== undefined && (typeof role !== "string" || !["user", "manager"].includes(role.toLowerCase()))) {
+            return res.status(400).json({ error: "Invalid role" });
+        }
 
         const targetUser = await masterPrisma.user.findFirst({
             where: {
@@ -173,37 +176,47 @@ async function updateUser(req: NextApiRequest, res: NextApiResponse) {
 
         // STRICT RBAC VALIDATION
         // 1. The Admin cannot be edited by ANYONE (including themselves, to prevent accidental lockouts)
-        if (targetUser.role === "admin") {
+        if (targetUser.role.toLowerCase() === "admin") {
             return res.status(403).json({
                 error: "The primary Admin account cannot be modified.",
             });
         }
 
         // 2. Managers can only edit regular Users
-        if (requestor.role === "manager" && targetUser.role === "manager") {
+        if (requestor.role === "manager" && targetUser.role.toLowerCase() === "manager") {
             return res
                 .status(403)
                 .json({ error: "Managers cannot modify other Managers." });
         }
-
-        // 3. Enforce valid role assignments
-        if (role && role.toLowerCase() === "admin") {
-            return res.status(403).json({
-                error: "Cannot assign Admin role. There can be only one Admin per business.",
-            });
+        if (requestor.role === "manager" && role?.toLowerCase() === "manager") {
+            return res.status(403).json({ error: "Managers cannot assign Manager role." });
         }
 
         const updateData: any = {};
         if (storeId !== undefined) {
-            updateData.storeId =
-                storeId === "null" || storeId === null ? null : storeId;
+            if (storeId === "null" || storeId === null) {
+                updateData.storeId = null;
+            } else {
+                if (typeof storeId !== "string") {
+                    return res.status(400).json({ error: "Invalid store" });
+                }
+                const tenantPrisma = await getTenantPrisma(requestor.businessId);
+                const store = await tenantPrisma.store.findFirst({
+                    where: { id: storeId, businessId: requestor.businessId },
+                    select: { id: true },
+                });
+                if (!store) {
+                    return res.status(400).json({ error: "Invalid store" });
+                }
+                updateData.storeId = store.id;
+            }
         }
         if (role) {
             updateData.role = role.toLowerCase();
         }
 
         const updatedUser = await masterPrisma.user.update({
-            where: { clerkId: targetId },
+            where: { id: targetUser.id, businessId: requestor.businessId },
             data: updateData,
         });
 

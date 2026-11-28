@@ -38,7 +38,7 @@ export async function requireBusinessAccess(
             }
         } else {
             const membership = await masterPrisma.user.findFirst({
-                where: { clerkId: userId, businessId },
+                where: { clerkId: userId, businessId, status: "active" },
                 select: { id: true },
             });
             if (!membership) {
