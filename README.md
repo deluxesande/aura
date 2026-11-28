@@ -70,7 +70,7 @@ The system includes a background sync mechanism that automatically restores stoc
     ```
 
 2.  **Environment Setup**:
-    Create an `env.local` file:
+    Create a `.env.local` file:
     ```env
     DATABASE_URL="postgresql://..."
     NEXT_PUBLIC_CLERK_PUBLISHED_KEY="..."
