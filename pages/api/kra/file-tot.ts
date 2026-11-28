@@ -1,24 +1,22 @@
 import axios from "axios";
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { getAuth } from "@clerk/nextjs/server";
 import { prisma } from "@/utils/lib/client";
 import { getTenantPrisma } from "@/utils/lib/prisma";
+import { z } from "zod";
 
 // FIX: Use Sandbox for BOTH Auth and Filing
 const API_DOMAIN = "https://sbx.kra.go.ke";
+const filingSchema = z.object({
+    period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+});
 
 export default async function handler(
     req: NextApiRequest,
     res: NextApiResponse,
 ) {
-    if (req.method !== "POST") {
+    if (req.method !== "GET" && req.method !== "POST") {
         return res.status(405).json({ error: "Method not allowed" });
-    }
-
-    const { totalSales, period } = req.body;
-
-    if (!totalSales || !period) {
-        return res.status(400).json({ error: "Missing required fields" });
     }
 
     try {
@@ -33,6 +31,7 @@ export default async function handler(
                 id: true,
                 role: true,
                 businessId: true,
+                status: true,
             },
         });
 
@@ -41,8 +40,39 @@ export default async function handler(
                 .status(404)
                 .json({ error: "Business profile not found." });
         }
+        if (user.status !== "active" || user.role.toLowerCase() !== "admin") {
+            return res.status(403).json({ error: "Only active admins can file tax returns" });
+        }
+
+        const parsed = filingSchema.safeParse({
+            period: req.method === "GET" ? req.query.period : req.body?.period,
+        });
+        if (!parsed.success) {
+            return res.status(400).json({ error: "Enter a valid filing month" });
+        }
+        const { period } = parsed.data;
 
         const tenantPrisma = await getTenantPrisma(user.businessId);
+        const [year, month] = period.split("-").map(Number);
+        // KRA filing periods use Nairobi time; the deployment's build-time TZ does not set runtime time.
+        const start = new Date(Date.UTC(year, month - 1, 1, -3));
+        const end = new Date(Date.UTC(year, month, 1, -3));
+        const sales = await tenantPrisma.invoice.aggregate({
+            where: {
+                businessId: user.businessId,
+                status: { in: ["PAID", "COMPLETED"] },
+                isDeleted: false,
+                createdAt: { gte: start, lt: end },
+            },
+            _sum: { totalAmount: true },
+        });
+        const totalSales = Math.round((sales._sum.totalAmount ?? 0) * 100) / 100;
+        if (req.method === "GET") {
+            return res.status(200).json({ totalSales });
+        }
+        if (req.body?.expectedTotalSales !== totalSales) {
+            return res.status(409).json({ error: "Sales changed. Refresh the total before filing." });
+        }
 
         const kraDetails = await tenantPrisma.kraDetails.findUnique({
             where: { businessId: user.businessId },
@@ -68,20 +98,16 @@ export default async function handler(
 
         const accessToken = tokenResponse.data.access_token;
         if (!accessToken) {
-            console.error("Token Response Data:", tokenResponse.data);
             throw new Error("Failed to retrieve access token from KRA.");
         }
 
         // 2. PREPARE PAYLOAD
-        const [year, rawMonth] = period.split("-");
-        const month = rawMonth.padStart(2, "0");
-
         const totPayload = {
             TAXPAYERDETAILS: {
                 TaxpayerPIN: kraPin,
-                Month: month,
-                Year: year,
-                GrossTurnover: parseFloat(totalSales),
+                Month: String(month).padStart(2, "0"),
+                Year: String(year),
+                GrossTurnover: totalSales,
             },
         };
 
@@ -121,13 +147,12 @@ export default async function handler(
             });
         } else {
             return res.status(400).json({
-                error: kraData.Message || "Filing Failed",
+                error: "Filing Failed",
                 code: kraData.ResponseCode,
-                raw: kraData,
             });
         }
     } catch (error: any) {
-        console.error("KRA TOT Filing Error:", error);
+        console.error("KRA TOT Filing Error:", error instanceof Error ? error.name : "Unknown error");
 
         if (
             error.response?.data?.fault?.faultstring ===
@@ -148,7 +173,6 @@ export default async function handler(
 
         return res.status(500).json({
             error: "Failed to file tax return",
-            details: error.response?.data || error.message,
         });
     }
 }
