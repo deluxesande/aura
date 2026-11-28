@@ -1,11 +1,11 @@
 import { NextApiRequest, NextApiResponse } from "next";
-import { getAuth } from "@clerk/nextjs/server";
+import { clerkClient, getAuth } from "@clerk/nextjs/server";
 import { prisma } from "@/utils/lib/client";
 import { getTenantPrisma } from "@/utils/lib/prisma";
 import { z } from "zod";
 
 const downgradeSchema = z.object({
-    planId: z.string().min(1, "Plan ID is required"),
+    planId: z.enum(["STARTER", "STANDARD"]),
     activeStaffIds: z.array(z.string()).optional(),
     activeStoreIds: z.array(z.string()).optional(),
 });
@@ -29,7 +29,7 @@ export default async function handler(
             include: { Business: true },
         });
 
-        if (!currentUser || currentUser.role !== "admin") {
+        if (!currentUser || currentUser.role !== "admin" || currentUser.status !== "active") {
             return res
                 .status(403)
                 .json({ error: "Only admins can update plans." });
@@ -44,7 +44,54 @@ export default async function handler(
         const { planId, activeStaffIds, activeStoreIds } = downgradeSchema.parse(req.body);
         const businessId = currentUser.businessId;
 
-        const targetPlan = planId as any;
+        const currentSubscription = await prisma.subscription.findFirst({
+            where: { businessId, status: { in: ["ACTIVE", "TRIALING"] } },
+            orderBy: { createdAt: "desc" },
+            select: { plan: true },
+        });
+        const planRank = { STARTER: 0, STANDARD: 1, PREMIUM: 2 };
+        if (!currentSubscription || planRank[planId] >= planRank[currentSubscription.plan]) {
+            return res.status(400).json({ error: "Choose a lower plan." });
+        }
+
+        const targetPlan = planId;
+        const staffLimit = planId === "STARTER" ? 1 : 5;
+        const selectedStaff = activeStaffIds
+            ? await prisma.user.findMany({
+                where: { businessId, id: { in: activeStaffIds } },
+                select: { id: true, status: true },
+            })
+            : await prisma.user.findMany({
+                where: { businessId, status: "active" },
+                select: { id: true, status: true },
+            });
+        if (activeStaffIds && (new Set(activeStaffIds).size !== activeStaffIds.length || selectedStaff.length !== activeStaffIds.length || selectedStaff.some(staff => staff.status !== "active"))) {
+            return res.status(400).json({ error: "Choose active staff from this business." });
+        }
+        const keptStaffIds = new Set([...selectedStaff.map(staff => staff.id), currentUser.id]);
+        const pendingInvites = await prisma.userInvitation.count({ where: { businessId, status: "pending" } });
+        if (keptStaffIds.size + pendingInvites > staffLimit) {
+            return res.status(409).json({ error: "Staff or pending invitations exceed the target plan limit." });
+        }
+
+        const staffToDeactivate = activeStaffIds
+            ? await prisma.user.findMany({
+                where: {
+                    businessId,
+                    status: "active",
+                    id: { notIn: [...activeStaffIds, currentUser.id] },
+                },
+                select: { clerkId: true },
+            })
+            : [];
+        const clerk = await clerkClient();
+        const bannedIds: string[] = [];
+        let masterUpdated = false;
+        try {
+            for (const staff of staffToDeactivate) {
+                await clerk.users.banUser(staff.clerkId);
+                bannedIds.push(staff.clerkId);
+            }
 
         // 1. Update Master Database (Subscription and Users)
         await prisma.$transaction(async (tx) => {
@@ -89,6 +136,7 @@ export default async function handler(
                 });
             }
         });
+        masterUpdated = true;
 
         // 2. Update Tenant Database (Stores)
         if (activeStoreIds && Array.isArray(activeStoreIds)) {
@@ -110,6 +158,12 @@ export default async function handler(
                     data: { isActive: false },
                 });
             });
+        }
+        } catch (error) {
+            if (!masterUpdated) {
+                await Promise.allSettled(bannedIds.map(id => clerk.users.unbanUser(id)));
+            }
+            throw error;
         }
 
         return res.status(200).json({

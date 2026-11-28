@@ -6,8 +6,7 @@ import { PrismaClient as TenantPrismaClient } from "../../prisma/generated/tenan
  * This ensures that the Tenant DB has the necessary identity information for fast local joins
  * and data integrity (foreign keys).
  * 
- * HEALING LOGIC: If businessId or storeId are missing, it attempts to prefill them based on 
- * existing database records (activity logs or business defaults).
+ * If storeId is missing, it attempts to find a store from this business.
  */
 export async function syncUserToTenant(clerkId: string) {
     try {
@@ -19,21 +18,6 @@ export async function syncUserToTenant(clerkId: string) {
         if (!masterUser) {
             console.warn(`User sync failed: User ${clerkId} not found in Master DB.`);
             return;
-        }
-
-        // HEAL: If businessId is missing in Master, try to find it from invitations or activity
-        if (!masterUser.businessId) {
-            const invitation = await masterPrisma.userInvitation.findFirst({
-                where: { email: masterUser.email },
-                select: { businessId: true }
-            });
-            if (invitation) {
-                masterUser = await masterPrisma.user.update({
-                    where: { id: masterUser.id },
-                    data: { businessId: invitation.businessId },
-                });
-                console.log(`Healed missing businessId for user ${clerkId} from invitation.`);
-            }
         }
 
         if (!masterUser.businessId) {
@@ -48,7 +32,7 @@ export async function syncUserToTenant(clerkId: string) {
         if (!masterUser.storeId) {
             // Check most recent invoice created by this user
             const lastInvoice = await tenantPrisma.invoice.findFirst({
-                where: { createdBy: clerkId },
+                where: { createdBy: clerkId, businessId },
                 orderBy: { createdAt: "desc" },
                 select: { storeId: true }
             });
@@ -58,7 +42,7 @@ export async function syncUserToTenant(clerkId: string) {
             // Fallback: Check most recent customer created by this user
             if (!inferredStoreId) {
                 const lastCustomer = await tenantPrisma.customer.findFirst({
-                    where: { createdById: masterUser.id },
+                    where: { createdById: masterUser.id, businessId },
                     orderBy: { createdAt: "desc" },
                     select: { storeId: true }
                 });
