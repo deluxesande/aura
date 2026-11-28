@@ -1,6 +1,6 @@
 import { getAuth } from "@clerk/nextjs/server";
 import axios from "axios";
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { prisma } from "@/utils/lib/client";
 import { getTenantPrisma } from "@/utils/lib/prisma";
 
@@ -20,22 +20,25 @@ export default async function handler(
         return res.status(401).json({ error: "Unauthorized" });
     }
 
-    const { kraPin } = req.body;
+    const kraPin = req.body?.kraPin;
 
-    if (!kraPin) {
+    if (typeof kraPin !== "string" || !kraPin.trim()) {
         return res.status(400).json({ error: "KRA PIN is required" });
     }
 
     try {
         const user = await prisma.user.findUnique({
             where: { clerkId: userId },
-            select: { businessId: true },
+            select: { businessId: true, role: true, status: true },
         });
 
         if (!user || !user.businessId) {
             return res
                 .status(404)
                 .json({ error: "Business profile not found for this user." });
+        }
+        if (user.status !== "active" || user.role.toLowerCase() !== "admin") {
+            return res.status(403).json({ error: "Only active admins can validate KRA details" });
         }
 
         const tenantPrisma = await getTenantPrisma(user.businessId);

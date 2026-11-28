@@ -2,9 +2,8 @@
 
 import Navbar from "@/components/Navbar";
 import { AppState } from "@/store";
-import { Invoice } from "@/utils/typesDefinitions";
 import { apiClient } from "@/utils/apiClient";
-import { format, isSameMonth, parseISO, subMonths } from "date-fns";
+import { format, subMonths } from "date-fns";
 import {
     AlertCircle,
     CheckCircle2,
@@ -14,7 +13,7 @@ import {
     Loader2,
     Lock,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useSelector } from "react-redux";
 import { toast } from "sonner";
 import useSWR from "swr";
@@ -56,10 +55,6 @@ const TaxReturnsPage = () => {
 
     const [filingMode, setFilingMode] = useState<"MANUAL" | "AUTO">("MANUAL");
     const [isSavingSettings, setIsSavingSettings] = useState(false);
-    const [calculationMode, setCalculationMode] = useState<"INVOICE" | "FIXED">(
-        "INVOICE",
-    );
-    const [manualSalesInput, setManualSalesInput] = useState<string>("");
     const [isFiling, setIsFiling] = useState(false);
 
     const {
@@ -68,8 +63,8 @@ const TaxReturnsPage = () => {
         mutate,
     } = useSWR<KraDetails>("/api/kra", fetcher);
 
-    const { data: invoices, isLoading: isLoadingInvoices } = useSWR<Invoice[]>(
-        "/api/invoice",
+    const { data: salesPreview, isLoading: isLoadingSales, mutate: refreshSales } = useSWR<{ totalSales: number }>(
+        `/api/kra/file-tot?period=${format(selectedMonth, "yyyy-MM")}`,
         fetcher,
     );
 
@@ -135,30 +130,7 @@ const TaxReturnsPage = () => {
         return pages;
     };
 
-    const calculatedTotalSales = useMemo(() => {
-        if (!invoices || !Array.isArray(invoices)) return 0;
-        const monthlyInvoices = invoices.filter((inv) => {
-            const dateString = inv.createdAt || (inv as any).date;
-            if (!dateString) return false;
-            const invoiceDate = parseISO(String(dateString));
-            const isCorrectMonth = isSameMonth(invoiceDate, selectedMonth);
-            const status = (inv.status || "").toUpperCase();
-            return (
-                isCorrectMonth && (status === "PAID" || status === "COMPLETED")
-            );
-        });
-        return monthlyInvoices.reduce(
-            (sum, inv) =>
-                sum +
-                (Number(inv.totalAmount) || Number((inv as any).amount) || 0),
-            0,
-        );
-    }, [invoices, selectedMonth]);
-
-    const effectiveTotalSales =
-        calculationMode === "FIXED"
-            ? parseFloat(manualSalesInput) || 0
-            : calculatedTotalSales;
+    const totalSales = salesPreview?.totalSales ?? 0;
 
     const handleFileReturn = async () => {
         if (isStarter && filingMode === "MANUAL") {
@@ -173,8 +145,8 @@ const TaxReturnsPage = () => {
         try {
             const period = format(selectedMonth, "yyyy-MM");
             const response = await apiClient.post("/kra/file-tot", {
-                totalSales: effectiveTotalSales,
                 period,
+                expectedTotalSales: totalSales,
             });
 
             toast.success(
@@ -182,6 +154,7 @@ const TaxReturnsPage = () => {
             );
             mutateHistory();
         } catch (error: any) {
+            if (error.response?.status === 409) refreshSales();
             const errorMessage =
                 error.response?.data?.error ||
                 "Failed to submit tax return. Try again.";
@@ -290,8 +263,7 @@ const TaxReturnsPage = () => {
                         </div>
 
                         <div className="p-6 space-y-6">
-                            {/* Date & Source Row */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div>
                                 <div>
                                     <label className="block text-xs font-medium text-gray-700 mb-1.5 uppercase">
                                         Tax Period
@@ -313,71 +285,23 @@ const TaxReturnsPage = () => {
                                     />
                                 </div>
 
-                                <div>
-                                    <label className="block text-xs font-medium text-gray-700 mb-1.5 uppercase">
-                                        Data Source
-                                    </label>
-                                    <div className="flex gap-2">
-                                        <button
-                                            onClick={() =>
-                                                setCalculationMode("INVOICE")
-                                            }
-                                            className={`flex-1 border rounded-lg py-2 px-3 flex items-center justify-center gap-2 text-sm transition-all ${
-                                                calculationMode === "INVOICE"
-                                                    ? "border-green-500 bg-green-50 text-green-500 font-medium"
-                                                    : "border-gray-200 text-gray-600 hover:bg-gray-50"
-                                            }`}
-                                        >
-                                            Auto-Sum
-                                        </button>
-                                        <button
-                                            onClick={() => {
-                                                if (!isStarter)
-                                                    setCalculationMode("FIXED");
-                                            }}
-                                            disabled={isStarter}
-                                            className={`flex-1 border rounded-lg py-2 px-3 flex items-center justify-center gap-2 text-sm transition-all ${
-                                                calculationMode === "FIXED"
-                                                    ? "border-green-500 bg-green-50 text-green-500 font-medium"
-                                                    : "border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50 disabled:bg-gray-50 disabled:cursor-not-allowed"
-                                            }`}
-                                        >
-                                            {isStarter && (
-                                                <Lock className="w-3 h-3" />
-                                            )}
-                                            Manual Input
-                                        </button>
-                                    </div>
-                                </div>
                             </div>
 
-                            {/* Total Sales Input */}
+                            {/* Total Sales Preview */}
                             <div>
                                 <label className="block text-xs font-medium text-gray-700 mb-1.5 uppercase">
                                     Total Gross Sales (Ksh)
                                 </label>
-                                {calculationMode === "FIXED" ? (
-                                    <input
-                                        type="number"
-                                        value={manualSalesInput}
-                                        onChange={(e) =>
-                                            setManualSalesInput(e.target.value)
-                                        }
-                                        placeholder="e.g. 500000"
-                                        className="w-full bg-slate-50 px-4 py-3 border border-gray-300 rounded-lg  focus:ring-2 focus:ring-green-500 outline-none text-lg font-medium no-spinner"
-                                    />
-                                ) : (
-                                    <div className="w-full px-4 py-3 border border-gray-200 bg-gray-50 rounded-lg text-gray-600 flex justify-between items-center">
-                                        <span className="text-lg font-medium">
-                                            {isLoadingInvoices
-                                                ? "Calculating..."
-                                                : effectiveTotalSales.toLocaleString()}
-                                        </span>
-                                        <span className="text-[10px] uppercase bg-gray-200 px-2 py-1 rounded font-bold text-gray-500">
-                                            System Calculated
-                                        </span>
-                                    </div>
-                                )}
+                                <div className="w-full px-4 py-3 border border-gray-200 bg-gray-50 rounded-lg text-gray-600 flex justify-between items-center">
+                                    <span className="text-lg font-medium">
+                                        {isLoadingSales
+                                            ? "Calculating..."
+                                            : totalSales.toLocaleString()}
+                                    </span>
+                                    <span className="text-[10px] uppercase bg-gray-200 px-2 py-1 rounded font-bold text-gray-500">
+                                        Paid invoices
+                                    </span>
+                                </div>
                             </div>
 
                             {/* Calculation & Action Footer */}
@@ -387,7 +311,9 @@ const TaxReturnsPage = () => {
                                         onClick={handleFileReturn}
                                         disabled={
                                             isFiling ||
-                                            effectiveTotalSales <= 0 ||
+                                            isLoadingSales ||
+                                            !salesPreview ||
+                                            totalSales <= 0 ||
                                             (isStarter &&
                                                 filingMode === "MANUAL")
                                         }
