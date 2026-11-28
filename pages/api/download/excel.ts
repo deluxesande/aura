@@ -1,4 +1,4 @@
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { getAuth } from "@clerk/nextjs/server";
 import { prisma } from "@/utils/lib/client";
 import { getTenantPrisma } from "@/utils/lib/prisma";
@@ -19,21 +19,20 @@ export default async function handler(
 
         const currentUser = await prisma.user.findUnique({
             where: { clerkId: clerkUserId },
-            select: { id: true, businessId: true, storeId: true, role: true },
+            select: { id: true, businessId: true, storeId: true, role: true, status: true },
         });
 
         if (!currentUser || !currentUser.businessId) {
             return res.status(404).json({ error: "Business/User not found" });
         }
+        if (currentUser.status !== "active" || currentUser.role.toLowerCase() !== "admin") {
+            return res.status(403).json({ error: "Only active admins can export data" });
+        }
 
         const businessId = currentUser.businessId;
         const tenantPrisma = await getTenantPrisma(businessId);
         const storeId = currentUser.storeId;
-        const isAdmin = currentUser.role.toLowerCase() === "admin";
-
-        // Filter based on role: Admins get all business data, others get store-specific data
-        const filter: any = isAdmin ? { businessId } : { businessId, storeId };
-        const businessFilter = { businessId };
+        const filter = { businessId };
 
         // Fetch data in parallel
         const [
@@ -44,10 +43,10 @@ export default async function handler(
             expenses,
             mpesaPayments,
         ] = await Promise.all([
-            tenantPrisma.category.findMany({ where: businessFilter }),
+            tenantPrisma.category.findMany({ where: filter }),
             tenantPrisma.customer.findMany({ where: filter }),
             tenantPrisma.product.findMany({ 
-                where: { businessId },
+                where: filter,
                 include: { 
                     Category: true, 
                     storeInventories: true,
@@ -67,7 +66,7 @@ export default async function handler(
                 include: { Customer: true, invoiceItems: { include: { Product: true } } }
             }),
             tenantPrisma.expense.findMany({ where: filter }),
-            tenantPrisma.mpesaPayment.findMany({ where: businessFilter }),
+            tenantPrisma.mpesaPayment.findMany({ where: filter }),
         ]);
 
         const workbook = XLSX.utils.book_new();

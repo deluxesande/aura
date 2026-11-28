@@ -5,12 +5,12 @@ import { masterPrisma, getTenantPrisma } from "@/utils/lib/prisma";
 import { getAuth } from "@clerk/nextjs/server";
 
 async function getCategoryById(req: NextApiRequest, res: NextApiResponse) {
-    const id = req.query.id as string;
+    const id = req.query.id;
     const { userId } = getAuth(req);
 
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
-    if (!id) {
+    if (typeof id !== "string" || !id) {
         return res
             .status(400)
             .json({ error: "Invalid or missing category ID" });
@@ -26,9 +26,10 @@ async function getCategoryById(req: NextApiRequest, res: NextApiResponse) {
 
         const tenantPrisma = await getTenantPrisma(user.businessId);
 
-        const category = await tenantPrisma.category.findUnique({
+        const category = await tenantPrisma.category.findFirst({
             where: {
                 id: id,
+                businessId: user.businessId,
             },
         });
 
