@@ -1,6 +1,6 @@
 import { masterPrisma, getTenantPrisma } from "@/utils/lib/prisma";
 import { getAuth } from "@clerk/nextjs/server";
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 
 export default async function handler(
     req: NextApiRequest,
@@ -74,7 +74,7 @@ export default async function handler(
                 // If accepted, fetch the User's Clerk ID
                 if (invitation.status === "accepted") {
                     const linkedUser = await masterPrisma.user.findUnique({
-                        where: { email: invitation.email },
+                        where: { email: invitation.email, businessId },
                         select: { clerkId: true },
                     });
 

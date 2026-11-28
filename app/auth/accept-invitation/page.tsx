@@ -18,7 +18,6 @@ function AcceptInvitationContent() {
     const [success, setSuccess] = useState(false);
     const [showForm, setShowForm] = useState(false);
     const [invitation, setInvitation] = useState<any>(null);
-    const [credentials, setCredentials] = useState<any>(null);
 
     const [formData, setFormData] = useState({
         firstName: "",
@@ -63,16 +62,12 @@ function AcceptInvitationContent() {
         setError(null);
 
         try {
-            const response = await apiClient.post("/auth/invite/accept", {
+            await apiClient.post("/auth/invite/accept", {
                 token,
                 firstName: formData.firstName,
                 lastName: formData.lastName,
                 password: formData.password,
             });
-
-            if (response.data.credentials) {
-                setCredentials(response.data.credentials);
-            }
 
             setSuccess(true);
             setLoading(false);
@@ -136,26 +131,6 @@ function AcceptInvitationContent() {
                             You can now access your account.
                         </p>
                     </div>
-
-                    {credentials && (
-                        <div className="bg-yellow-100 border border-yellow-400 text-yellow-700 px-4 py-3 rounded mb-6">
-                            <p className="font-medium mb-2">
-                                Important: Save these credentials
-                            </p>
-                            <div className="text-sm space-y-1">
-                                <p>
-                                    <strong>Email:</strong> {credentials.email}
-                                </p>
-                                <p>
-                                    <strong>Password:</strong>{" "}
-                                    {credentials.password}
-                                </p>
-                                <p className="text-xs mt-2 italic">
-                                    {credentials.message}
-                                </p>
-                            </div>
-                        </div>
-                    )}
 
                     <p className="text-sm text-gray-600 mb-6">
                         Redirecting to login page in 5 seconds...

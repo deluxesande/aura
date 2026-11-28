@@ -1,12 +1,13 @@
 import { prisma } from "@/utils/lib/client";
 import { getAuth } from "@clerk/nextjs/server";
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { z } from "zod";
+import { INVITABLE_ROLES } from "@/utils/server/invitationRoles";
 
 const updateRoleSchema = z.object({
     userId: z.string().min(1, "User ID is required"),
-    role: z.enum(["admin", "user", "manager"], {
-        message: "Role must be admin, user, or manager",
+    role: z.enum(INVITABLE_ROLES, {
+        message: "Role must be user or manager",
     }),
 });
 
@@ -33,7 +34,7 @@ export default async function handler(
             return res.status(404).json({ error: "Current user not found" });
         }
 
-        if (currentUser.role !== "admin") {
+        if (currentUser.status !== "active" || currentUser.role.toLowerCase() !== "admin") {
             return res.status(403).json({
                 error: "Only admins can update roles.",
             });
@@ -67,8 +68,8 @@ export default async function handler(
         });
 
         if (existingUser) {
-            await prisma.user.update({
-                where: { id: existingUser.id },
+            await prisma.user.updateMany({
+                where: { id: existingUser.id, businessId: currentUser.businessId },
                 data: { role },
             });
         }
@@ -79,10 +80,7 @@ export default async function handler(
         });
     } catch (error) {
         if (error instanceof z.ZodError) {
-            return res.status(400).json({
-                error: "Validation failed",
-                details: error.issues,
-            });
+            return res.status(400).json({ error: "Validation failed" });
         }
 
         return res.status(500).json({
