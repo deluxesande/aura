@@ -1,7 +1,16 @@
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { getAuth, clerkClient } from "@clerk/nextjs/server";
-import { masterPrisma as prisma } from "@/utils/lib/prisma";
+import { masterPrisma as prisma, getTenantPrisma } from "@/utils/lib/prisma";
 import crypto from "crypto";
+import { z } from "zod";
+import { INVITABLE_ROLES } from "@/utils/server/invitationRoles";
+import { UserFacingError } from "@/utils/server/errors";
+
+const inviteSchema = z.object({
+    email: z.email(),
+    role: z.enum(INVITABLE_ROLES),
+    storeId: z.uuid(),
+});
 
 export default async function handler(
     req: NextApiRequest,
@@ -12,9 +21,36 @@ export default async function handler(
     const { userId: clerkId } = getAuth(req);
     if (!clerkId) return res.status(401).json({ error: "Unauthorized" });
 
-    const { email, role, storeId } = req.body;
+    const parsed = inviteSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ error: "Enter a valid email, role, and branch" });
+    }
+    const { email, role, storeId } = parsed.data;
 
     try {
+        const inviter = await prisma.user.findUnique({
+            where: { clerkId },
+            select: { businessId: true, role: true, status: true, storeId: true },
+        });
+        if (
+            !inviter?.businessId ||
+            inviter.status !== "active" ||
+            !["admin", "manager"].includes(inviter.role.toLowerCase()) ||
+            (inviter.role.toLowerCase() === "manager" &&
+                (role === "manager" || inviter.storeId !== storeId))
+        ) {
+            return res.status(403).json({ error: "Forbidden: Insufficient permissions to invite team members." });
+        }
+
+        const tenantPrisma = await getTenantPrisma(inviter.businessId);
+        const store = await tenantPrisma.store.findFirst({
+            where: { id: storeId, businessId: inviter.businessId },
+            select: { id: true },
+        });
+        if (!store) {
+            return res.status(400).json({ error: "Please select a branch in your business." });
+        }
+
         const token = crypto.randomBytes(32).toString("hex");
         const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
@@ -23,21 +59,20 @@ export default async function handler(
                 // 1. Authoritatively identify the requestor
                 const requestor = await tx.user.findUnique({
                     where: { clerkId },
-                    select: { id: true, businessId: true, role: true },
+                    select: { id: true, businessId: true, role: true, status: true, storeId: true },
                 });
 
                 if (
                     !requestor?.businessId ||
-                    !["admin", "manager"].includes(requestor.role)
+                    requestor.businessId !== inviter.businessId ||
+                    requestor.status !== "active" ||
+                    !["admin", "manager"].includes(requestor.role.toLowerCase()) ||
+                    (requestor.role.toLowerCase() === "manager" &&
+                        (role === "manager" || requestor.storeId !== storeId))
                 ) {
-                    throw new Error(
+                    throw new UserFacingError(
                         "Forbidden: Insufficient permissions to invite team members.",
                     );
-                }
-
-                // Must specify a store if they are not an admin
-                if (!storeId && role !== "admin") {
-                    throw new Error("A branch must be selected for this role.");
                 }
 
                 // 2. CRITICAL: Lock the tenant record to prevent concurrent "Team Stuffing"
@@ -58,7 +93,7 @@ export default async function handler(
                     subscription?.status !== "ACTIVE" &&
                     subscription?.status !== "TRIALING"
                 ) {
-                    throw new Error(
+                    throw new UserFacingError(
                         "Active subscription required to invite users.",
                     );
                 }
@@ -82,7 +117,7 @@ export default async function handler(
                     1;
 
                 if (staffCount + invitationCount >= maxTeam) {
-                    throw new Error(
+                    throw new UserFacingError(
                         `Team limit reached: Your ${subscription.plan} plan allows only ${maxTeam} member(s).`,
                     );
                 }
@@ -92,7 +127,7 @@ export default async function handler(
                     where: { email },
                 });
                 if (existingUser)
-                    throw new Error("User already exists in the system.");
+                    throw new UserFacingError("User already exists in the system.", 409);
 
                 const existingInvitation = await tx.userInvitation.findFirst({
                     where: {
@@ -103,7 +138,7 @@ export default async function handler(
                 });
 
                 if (existingInvitation)
-                    throw new Error("Invitation already sent.");
+                    throw new UserFacingError("Invitation already sent.", 409);
 
                 // 6. Create DB invitation locally FIRST
                 return await tx.userInvitation.create({
@@ -140,13 +175,11 @@ export default async function handler(
                 },
             });
             clerkInvitationId = clerkInvitation.id;
-        } catch (clerkError: any) {
+        } catch {
             await prisma.userInvitation.delete({
                 where: { id: localInvitation.id },
             });
-            throw new Error(
-                `Clerk Error: ${clerkError.errors?.[0]?.message || "Failed to create invitation in Clerk"}`,
-            );
+            throw new UserFacingError("Failed to create invitation in Clerk", 502);
         }
 
         const finalInvitation = await prisma.userInvitation.update({
@@ -167,10 +200,11 @@ export default async function handler(
                 clerkInvitationId: finalInvitation.clerkInvitationId,
             },
         });
-    } catch (error: any) {
-        console.error("User Invitation Error:", error.message);
-        return res
-            .status(400)
-            .json({ error: error.message || "Failed to send invitation" });
+    } catch (error) {
+        console.error("User Invitation Error:", error instanceof Error ? error.name : "Unknown error");
+        if (error instanceof UserFacingError) {
+            return res.status(error.status).json({ error: error.message });
+        }
+        return res.status(500).json({ error: "Failed to send invitation" });
     }
 }

@@ -1,6 +1,6 @@
 import { prisma } from "@/utils/lib/client";
 import { getAuth } from "@clerk/nextjs/server";
-import { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiRequest, NextApiResponse } from "next";
 import { clerkClient } from "@clerk/nextjs/server";
 
 export default async function handler(
@@ -17,10 +17,9 @@ export default async function handler(
             return res.status(401).json({ error: "Unauthorized" });
         }
 
-        const idToDelete = req.body.id as string;
-        console.log("ID to delete:", idToDelete);
+        const idToDelete = req.body?.id;
 
-        if (!idToDelete) {
+        if (typeof idToDelete !== "string" || !idToDelete) {
             return res.status(400).json({ error: "ID parameter is required" });
         }
 
@@ -28,7 +27,7 @@ export default async function handler(
             where: { clerkId: clerkUserId },
         });
 
-        if (!currentUser) {
+        if (!currentUser || currentUser.status !== "active") {
             return res.status(404).json({ error: "Current user not found" });
         }
 
@@ -46,7 +45,12 @@ export default async function handler(
             return res.status(403).json({ error: "Forbidden: Wrong business" });
         }
 
-        if (currentUser.role === "manager" && invitation.role === "manager") {
+        const role = currentUser.role.toLowerCase();
+        if (role !== "admin" && role !== "manager") {
+            return res.status(403).json({ error: "Forbidden: Insufficient permissions" });
+        }
+
+        if (role === "manager" && invitation.role !== "user") {
             return res.status(403).json({
                 error: "Managers cannot delete other managers",
             });
@@ -63,7 +67,6 @@ export default async function handler(
             // Filter for matches based on Email OR the specific Clerk ID
             const invitesToRevoke = clerkInvitations.data.filter(
                 (inv) =>
-                    inv.emailAddress === invitation.email ||
                     inv.id === invitation.clerkInvitationId
             );
 
@@ -74,8 +77,8 @@ export default async function handler(
                     )
                 );
             }
-        } catch (clerkError) {
-            console.error("Clerk cleanup warning (non-fatal):", clerkError);
+        } catch {
+            console.error("Clerk cleanup warning (non-fatal)");
         }
 
         await prisma.userInvitation.delete({
