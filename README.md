@@ -80,6 +80,8 @@ The system includes a background sync mechanism that automatically restores stoc
     # M-Pesa Credentials
     MPESA_CONSUMER_KEY="..."
     MPESA_CONSUMER_SECRET="..."
+    # Exact PostgreSQL hosts allowed for BYODB; leave unset to disable BYODB connections
+    BYODB_ALLOWED_HOSTS="db.example.com,db2.example.com"
     ```
 
 3.  **Database Sync**:

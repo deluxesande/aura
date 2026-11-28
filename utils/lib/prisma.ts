@@ -1,6 +1,7 @@
 import { PrismaClient as MasterPrismaClient } from "../../prisma/generated/master";
 import { PrismaClient as TenantPrismaClient } from "../../prisma/generated/tenant";
 import { decrypt } from "../crypto";
+import { isAllowedTenantDatabaseUrl } from "../server/tenantDatabaseUrl";
 import { LRUCache } from "lru-cache";
 
 const globalForMaster = globalThis as unknown as {
@@ -78,7 +79,11 @@ export async function getTenantPrisma(businessId: string): Promise<TenantPrismaC
 
         if (business.isConfigured && business.tenantMode === "BYODB" && business.tenantDatabaseUrl) {
             try {
-                url = buildUrl(decrypt(business.tenantDatabaseUrl), 3);
+                const tenantUrl = decrypt(business.tenantDatabaseUrl);
+                if (!isAllowedTenantDatabaseUrl(tenantUrl)) {
+                    throw new Error("Tenant database host is not allowed");
+                }
+                url = buildUrl(tenantUrl, 3);
             } catch (error) {
                 console.error(`Failed to decrypt database URL for business ${businessId}`, error);
                 throw new Error("Invalid database configuration for business.");

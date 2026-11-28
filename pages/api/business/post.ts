@@ -5,7 +5,6 @@ import formidable from "formidable";
 import { masterPrisma as prisma } from "@/utils/lib/prisma";
 import { syncUserToTenant } from "@/utils/lib/syncUser";
 import { readFileSync } from "fs";
-import { encrypt } from "@/utils/crypto";
 import { Novu } from "@novu/api";
 
 const novu = new Novu({
@@ -122,8 +121,6 @@ const addBusinessHandler = async (
         });
 
         const name = fields.name?.[0];
-        const tenantMode = fields.tenantMode?.[0] || "SHARED";
-        const tenantDatabaseUrl = fields.tenantDatabaseUrl?.[0];
 
         if (!name)
             return res.status(400).json({ error: "Business name is required" });
@@ -156,10 +153,7 @@ const addBusinessHandler = async (
                     name,
                     logo: logoBase64,
                     createdBy: user.userId,
-                    tenantMode: tenantMode as any,
-                    tenantDatabaseUrl: tenantDatabaseUrl
-                        ? encrypt(tenantDatabaseUrl)
-                        : null,
+                    tenantMode: "SHARED",
                 },
             });
 
