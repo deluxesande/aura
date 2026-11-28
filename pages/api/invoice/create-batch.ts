@@ -10,7 +10,7 @@ const novu = new Novu({
 });
 
 const handler = async (req: NextApiRequest, res: NextApiResponse) => {
-    const { cartItems, totalAmount, paymentType, customerId, createdBy } =
+    const { cartItems, paymentType, customerId, createdBy } =
         req.body;
 
     const { userId } = getAuth(req);
@@ -19,8 +19,10 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
         return res.status(401).json({ error: "Unauthorized" });
     }
 
-    if (!cartItems || cartItems.length === 0) {
-        return res.status(400).json({ error: "Cart is empty" });
+    if (!Array.isArray(cartItems) || cartItems.length === 0 || cartItems.some(item =>
+        !item || typeof item.productId !== "string" || !Number.isSafeInteger(item.quantity) || item.quantity <= 0
+    ) || new Set(cartItems.map(item => item.productId)).size !== cartItems.length) {
+        return res.status(400).json({ error: "Invalid cart items" });
     }
 
     const currentDate = new Date();
@@ -36,7 +38,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
             where: { clerkId: createdBy },
         });
 
-        if (!creator?.businessId) {
+        if (!creator?.businessId || creator.status !== "active") {
             return res
                 .status(400)
                 .json({ error: "User is not linked to a business" });
@@ -44,6 +46,13 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
 
         const businessId = creator.businessId;
         const tenantPrisma = await getTenantPrisma(businessId);
+        if (customerId) {
+            const customer = await tenantPrisma.customer.findFirst({
+                where: { id: customerId, businessId },
+                select: { id: true },
+            });
+            if (!customer) return res.status(400).json({ error: "Customer not found" });
+        }
 
         const activeStoreHeader = req.headers["x-store-id"] as string;
         let targetStoreId = activeStoreHeader;
@@ -67,7 +76,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
             async (tx) => {
                 const productIds = cartItems.map((item: any) => item.productId);
                 const dbProducts = await tx.product.findMany({
-                    where: { id: { in: productIds } },
+                    where: { id: { in: productIds }, businessId },
                     include: {
                         storeInventories: {
                             where: { storeId: targetStoreId }
@@ -76,6 +85,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
                 });
 
                 const productMap = new Map(dbProducts.map((p) => [p.id, p]));
+                if (productMap.size !== cartItems.length || dbProducts.some(product => !Number.isFinite(product.price) || product.price < 0)) {
+                    throw new Error("Invalid product in cart");
+                }
+                const totalAmount = Math.round(cartItems.reduce((sum, item) =>
+                    sum + productMap.get(item.productId)!.price * item.quantity, 0
+                ) * 100) / 100;
                 const lowStockAlerts: any[] = [];
                 const updatePromises: any[] = [];
 
@@ -130,7 +145,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
                 const invoice = await tx.invoice.create({
                     data: {
                         invoiceName,
-                        totalAmount: parseFloat(totalAmount),
+                        totalAmount,
                         paymentType,
                         status: invoiceStatus,
                         customerId: customerId || null,
@@ -148,7 +163,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
                                 invoiceId: invoice.id,
                                 productId: item.productId,
                                 quantity: item.quantity,
-                                price: product?.price || item.price, // Use actual product price
+                                price: product!.price,
                                 createdBy,
                                 businessId: businessId,
                             };

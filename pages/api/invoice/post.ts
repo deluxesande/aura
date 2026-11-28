@@ -13,8 +13,11 @@ const novu = new Novu({
 });
 
 const handler = async (req: NextApiRequest, res: NextApiResponse) => {
-    const { customerId, invoiceItems, totalAmount, mpesaDetails, paymentType } =
+    const { customerId, invoiceItems, mpesaDetails, paymentType } =
         req.body;
+    if (!Array.isArray(invoiceItems) || invoiceItems.length === 0 || invoiceItems.some(item => !item || typeof item.id !== "string") || new Set(invoiceItems.map(item => item.id)).size !== invoiceItems.length) {
+        return res.status(400).json({ error: "Invalid invoice items" });
+    }
 
     const currentDate = new Date();
     const formattedDate = currentDate
@@ -42,10 +45,10 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
     // 1. Fetch User context from Master DB
     const dbUser = await masterPrisma.user.findUnique({
         where: { clerkId: userId },
-        select: { id: true, businessId: true, role: true, storeId: true },
+        select: { id: true, businessId: true, role: true, storeId: true, status: true },
     });
 
-    if (!dbUser || !dbUser.businessId) {
+    if (!dbUser || !dbUser.businessId || dbUser.status !== "active" || dbUser.businessId !== bId) {
         return res.status(404).json({ error: "User or business not found" });
     }
 
@@ -87,33 +90,31 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
             }
         }
 
-        // Check for already linked items in Tenant DB
-        const existingInvoiceItems = await tenantPrisma.invoiceItem.findMany({
+        const dbInvoiceItems = await tenantPrisma.invoiceItem.findMany({
             where: {
                 id: { in: invoiceItems.map((item: InvoiceItem) => item.id) },
-                invoiceId: { not: null },
+                invoiceId: null,
                 businessId: bId,
             },
+            include: { Product: { select: { businessId: true } } },
         });
 
-        if (existingInvoiceItems.length > 0) {
+        if (dbInvoiceItems.length !== invoiceItems.length || dbInvoiceItems.some(item =>
+            item.Product.businessId !== bId || !Number.isSafeInteger(item.quantity) || item.quantity <= 0 || !Number.isFinite(item.price) || item.price < 0
+        )) {
             return res.status(400).json({
-                error: "One or more invoice items are already linked to another invoice",
+                error: "One or more invoice items are invalid or already linked",
             });
         }
+        const totalAmount = Math.round(dbInvoiceItems.reduce((sum, item) => sum + item.price * item.quantity, 0) * 100) / 100;
 
         // If paymentType is CASH, automatically mark as PAID.
         const invoiceStatus =
-            paymentType === "CASH" ? "PAID" : (req.body.status ?? "PENDING");
+            paymentType === "CASH" ? "PAID" : "PENDING";
 
         const invoiceData: any = {
             invoiceName,
-            totalAmount: parseFloat(totalAmount),
-            invoiceItems: {
-                connect: invoiceItems.map((item: InvoiceItem) => ({
-                    id: item.id,
-                })),
-            },
+            totalAmount,
             paymentType: paymentType,
             status: invoiceStatus,
             createdBy: req.body.createdBy,
@@ -129,33 +130,13 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
             const createdInvoice = await tx.invoice.create({
                 data: invoiceData,
             });
-
-            // Parallel Stock Updates
-            const updatePromises = invoiceItems.map(async (item: InvoiceItem) => {
-                const inventory = await tx.storeInventory.findUnique({
-                    where: {
-                        storeId_productId: {
-                            storeId: targetStoreId,
-                            productId: item.productId,
-                        },
-                    },
-                });
-
-                if (inventory) {
-                    return Promise.all([
-                        tx.storeInventory.update({
-                            where: { id: inventory.id },
-                            data: { quantity: { decrement: item.quantity } },
-                        }),
-                        tx.product.update({
-                            where: { id: item.productId },
-                            data: { inStock: inventory.quantity - item.quantity > 0 },
-                        })
-                    ]);
-                }
+            const linked = await tx.invoiceItem.updateMany({
+                where: { id: { in: dbInvoiceItems.map(item => item.id) }, businessId: bId, invoiceId: null },
+                data: { invoiceId: createdInvoice.id },
             });
-
-            await Promise.all(updatePromises);
+            if (linked.count !== dbInvoiceItems.length) {
+                throw new Error("Invoice items changed during checkout");
+            }
             return createdInvoice;
         }, { timeout: 10000 });
 
@@ -173,7 +154,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse) => {
 
         // 3. Handle M-Pesa payment linking if applicable
         if (mpesaDetails && paymentType === "MPESA") {
-            const parsedAmount = parseFloat(totalAmount);
+            const parsedAmount = totalAmount;
             if (!isNaN(parsedAmount)) {
                 try {
                     await tenantPrisma.mpesaPayment.create({

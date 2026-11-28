@@ -1,6 +1,4 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { updateInvoiceItem } from "./update";
-import { deleteInvoiceItem } from "./delete";
 import { prisma } from "@/utils/lib/client";
 import { getTenantPrisma } from "@/utils/lib/prisma";
 import { getAuth } from "@clerk/nextjs/server";
@@ -21,10 +19,8 @@ async function getInvoiceItemById(req: NextApiRequest, res: NextApiResponse) {
 
         const tenantPrisma = await getTenantPrisma(user.businessId);
 
-        const invoiceItem = await tenantPrisma.invoiceItem.findUnique({
-            where: {
-                id: id,
-            },
+        const invoiceItem = await tenantPrisma.invoiceItem.findFirst({
+            where: { id, businessId: user.businessId },
         });
 
         if (invoiceItem) {
@@ -41,12 +37,9 @@ export default function handler(req: NextApiRequest, res: NextApiResponse) {
     switch (req.method) {
         case "GET":
             return getInvoiceItemById(req, res);
-        case "PUT":
-            return updateInvoiceItem(req, res);
-        case "DELETE":
-            return deleteInvoiceItem(req, res);
         default:
-            res.setHeader("Allow", ["PUT", "DELETE"]);
+            // shortcut: invoice-item edits need transactional stock and total recalculation, restore this route when implemented.
+            res.setHeader("Allow", ["GET"]);
             res.status(405).end(`Method ${req.method} Not Allowed`);
     }
 }
